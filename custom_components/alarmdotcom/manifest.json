@@ -9,5 +9,5 @@
     "iot_class": "cloud_polling",
     "issue_tracker": "https://github.com/Bonasort-HA/alarmdotcom/issues",
     "requirements": ["beautifulsoup4>=4.10.0", "pyalarmdotcomajax @ https://github.com/nathansawyer/pyalarmdotcomajax/archive/d0727afd22ca58fb359d28dac5a388ab65638bad.tar.gz"],
-    "version": "3.0.14.6.2"
+    "version": "3.0.14.6.3"
 }
