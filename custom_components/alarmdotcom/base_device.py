@@ -9,6 +9,7 @@ from typing import Any, Final
 
 from homeassistant.components import persistent_notification
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory, EntityDescription
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
@@ -51,18 +52,30 @@ class BaseDevice(CoordinatorEntity):  # type: ignore
 
         self._attr_extra_state_attributes: MutableMapping[str, Any] = {}
 
-        device_info: MutableMapping[str, Any] = {
-            "manufacturer": "Alarm.com",
-            "name": device.name,
-            "identifiers": {(DOMAIN, self._adc_id)},
-        }
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return device information.
 
-        # The panel itself has no parent partition (partition_id is None);
-        # referencing a non-existent via_device is deprecated in HA.
-        if (partition_id := self._device.partition_id) is not None:
-            device_info["via_device"] = (DOMAIN, partition_id)
+        Home Assistant reads this when it adds the entity, so the parent partition is looked up then.
+        """
 
-        self._attr_device_info = DeviceInfo(**device_info)  # HA 2026.11: DeviceInfo is a keyword-only dataclass
+        device_info = DeviceInfo(
+            manufacturer="Alarm.com",
+            name=self._device.name,
+            identifiers={(DOMAIN, self._adc_id)},
+        )
+
+        # Partitions have no parent. Skip the link if the partition isn't registered yet, because
+        # Home Assistant rejects an unknown via_device_id. It is added the next time the integration loads.
+        partition_id = self._device.partition_id
+        if partition_id is not None and partition_id != self._adc_id:
+            partition = dr.async_get(self._controller.hass).async_get_device_by_identifier(
+                (DOMAIN, partition_id), self._controller.config_entry.entry_id
+            )
+            if partition is not None:
+                device_info.via_device_id = partition.id
+
+        return device_info
 
     @property
     def device_type_name(self) -> str:
