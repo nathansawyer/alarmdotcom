@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -17,6 +18,7 @@ from homeassistant.components.alarm_control_panel import (
 from homeassistant.config_entries import ConfigEntry
 
 from homeassistant.helpers.entity_platform import AddEntitiesCallback, DiscoveryInfoType
+from homeassistant.helpers.event import async_call_later
 from pyalarmdotcomajax.devices.partition import Partition as libPartition
 from pyalarmdotcomajax.exceptions import NotAuthorized
 
@@ -35,6 +37,9 @@ from .const import (
 from .controller import AlarmIntegrationController
 
 LOGGER = logging.getLogger(__name__)
+
+# Local change 2026-10-20: how long to keep showing "arming" after an arm command.
+ARM_HOLD_SECONDS = 120
 
 
 async def async_setup_entry(
@@ -81,8 +86,12 @@ class AlarmControlPanel(HardwareBaseDevice, AlarmControlPanelEntity):  # type: i
             else None
         )
 
+        # Local change 2026-10-20: only require a code in Home Assistant when an arm code is set.
+        self._attr_code_arm_required = bool(controller.options.get(CONF_ARM_CODE))
+
         self._attr_supported_features = (
-            AlarmControlPanelEntityFeature.ARM_HOME | AlarmControlPanelEntityFeature.ARM_AWAY
+            # Local change 2026-10-20: Stay (arm home) removed.
+            AlarmControlPanelEntityFeature.ARM_AWAY
         )
 
         if self._device.supports_night_arming:
@@ -99,6 +108,27 @@ class AlarmControlPanel(HardwareBaseDevice, AlarmControlPanelEntity):  # type: i
 
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:
+        """Return the state to show, holding arming for a while after an arm command.
+
+        Local change 2026-10-20: Alarm.com can briefly report disarmed partway through
+        the exit delay, so for ARM_HOLD_SECONDS after an arm command a disarmed report
+        is shown as arming. The hold ends early once the partition reports armed.
+        """
+
+        state = self._raw_alarm_state()
+        hold_until = getattr(self, "_arm_hold_until", 0.0)
+        if hold_until:
+            if time.monotonic() >= hold_until or state in (
+                AlarmControlPanelState.ARMED_AWAY,
+                AlarmControlPanelState.ARMED_HOME,
+                AlarmControlPanelState.ARMED_NIGHT,
+            ):
+                self._arm_hold_until = 0.0
+            elif state == AlarmControlPanelState.DISARMED:
+                return AlarmControlPanelState.ARMING
+        return state
+
+    def _raw_alarm_state(self) -> AlarmControlPanelState | None:
         """Return the state of the device.
 
         Overriding AlarmControlPanelEntity.state is no longer allowed;
@@ -139,6 +169,7 @@ class AlarmControlPanel(HardwareBaseDevice, AlarmControlPanelEntity):  # type: i
     async def async_alarm_disarm(self, code: str | None = None) -> None:
         """Send disarm command."""
         if self._validate_code(code):
+            self._arm_hold_until = 0.0
             try:
                 await self._device.async_disarm()
             except NotAuthorized:
@@ -186,12 +217,26 @@ class AlarmControlPanel(HardwareBaseDevice, AlarmControlPanelEntity):  # type: i
                     no_entry_delay=CONF_NO_ENTRY_DELAY in arm_options,
                     silent_arming=CONF_SILENT_ARM in arm_options,
                 )
+                self._start_arm_hold()
             except NotAuthorized:
                 self._show_permission_error("arm_away")
 
     #
     # Helpers
     #
+
+    def _start_arm_hold(self) -> None:
+        """Local change 2026-10-20: start holding arming after an arm command."""
+        self._arm_hold_until = time.monotonic() + ARM_HOLD_SECONDS
+        self.async_on_remove(async_call_later(self.hass, ARM_HOLD_SECONDS + 1, self._end_arm_hold))
+        self.async_write_ha_state()
+
+    @core.callback
+    def _end_arm_hold(self, _now: Any) -> None:
+        """Local change 2026-10-20: refresh the state once the hold has expired."""
+        if getattr(self, "_arm_hold_until", 0.0) and time.monotonic() >= self._arm_hold_until:
+            self._arm_hold_until = 0.0
+        self.async_write_ha_state()
 
     def _validate_code(self, code: str | None) -> bool | str:
         """Validate given code."""
